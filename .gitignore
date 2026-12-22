@@ -1,0 +1,11 @@
+.env
+node_modules/
+release/index.html
+release/assets/
+
+__pycache__/
+*.py[cod]
+data/
+release/index.html
+release/assets/
+

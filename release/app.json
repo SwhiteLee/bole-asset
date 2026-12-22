@@ -1,0 +1,21 @@
+{
+  "name": "BOLE ASSETS素材库",
+  "desc": "只读浏览市场部共享素材，并按名单控制查看权限。",
+  "type": "python",
+  "slug": "boleassets",
+  "group": "同事的工具",
+  "shares": [
+    "market",
+    "market-cbr",
+    "market-cds",
+    "market-cm",
+    "market-hz",
+    "market-mt",
+    "market-rd",
+    "market-tu",
+    "marketcd",
+    "project",
+    "theme"
+  ],
+  "directory": ["bj-overseas", "cd-overseas"]
+}
