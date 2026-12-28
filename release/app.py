@@ -37,7 +37,7 @@ from media_preview import (
     frame_candidates, group_sequence_rows, is_previewable_gif, psd_thumbnail, sequence_groups, text_preview,
 )
 from settings_store import (
-    DEFAULT_DIRECTORY, DEFAULT_LIBRARY_ID, DEFAULT_SHARE, DEFAULT_SHARE_ADDRESSES,
+    DATA_DIR, DEFAULT_DIRECTORY, DEFAULT_LIBRARY_ID, DEFAULT_SHARE, DEFAULT_SHARE_ADDRESSES,
     legacy_library, load_branding_media, load_settings, load_slogan_font, store_settings,
 )
 from vector_preview import EPS_EXTENSIONS, SVG_CSP, VECTOR_EXTENSIONS, document_bitmap, postscript_source, svg_image
@@ -47,6 +47,8 @@ from view_access import department_keys, directory_people, visible_navigation
 APP_ROOT = Path(__file__).resolve().parent
 APP_CONFIG = json.loads((APP_ROOT / "app.json").read_text(encoding="utf-8-sig"))
 SLUG = APP_CONFIG["slug"]
+BUILD_FILE = APP_ROOT / "version.json"
+BUILD_ID = json.loads(BUILD_FILE.read_text("utf8"))["build"] if BUILD_FILE.is_file() else "dev"
 SHARE_IDS = tuple(APP_CONFIG.get("shares", []))
 SHARE_LABELS = {
     "market": "市场部素材",
@@ -73,6 +75,12 @@ PREVIEW_CACHE_LIMIT = 256 * 1024 * 1024
 _preview_cache = OrderedDict()
 _preview_cache_bytes = 0
 _preview_cache_lock = Lock()
+MODEL_THUMBNAIL_DIR = DATA_DIR / "model-thumbnails"
+MODEL_THUMBNAIL_MAX_BYTES = 8 * 1024 * 1024
+MODEL_CACHE_VERSION = 4
+_model_trim_lock = Lock()
+_model_write_lock = Lock()
+_model_last_trim = 0
 MEDIA_READS = BoundedSemaphore(6)
 DOWNLOADS = BoundedSemaphore(2)
 ZIP_GROUPS = {"folder": "文件夹", "sequence": "序列帧", "image": "图片", "design": "设计文件",
@@ -89,6 +97,11 @@ KINDS = {
 }
 MODEL_EXTENSIONS = {".glb", ".gltf", ".fbx"}
 MODEL_TYPES = {".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".fbx": "application/octet-stream"}
+MODEL_RESOURCES = {
+    ".bin": "application/octet-stream", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp", ".gif": "image/gif",
+    ".tga": "application/octet-stream", ".ktx2": "image/ktx2",
+}
 KNOWN_EXTENSIONS = sorted({suffix[1:].upper() for group in KINDS.values() for suffix in group})
 PREVIEW_EXTENSIONS = KINDS["image"] | PSD_EXTENSIONS | VECTOR_EXTENSIONS | MODEL_EXTENSIONS
 IGNORED_SHARE_NAMES = ("@eadir", "thumbs.db")
@@ -117,6 +130,48 @@ def preview_cache_put(key, result):
         while _preview_cache and _preview_cache_bytes > PREVIEW_CACHE_LIMIT:
             _key, old = _preview_cache.popitem(last=False)
             _preview_cache_bytes -= len(old[0])
+
+
+def model_thumbnail_path(root, relative):
+    source = library_path(root, relative)
+    if source.suffix.lower() not in MODEL_EXTENSIONS or not source.is_file():
+        raise RequestError(404, "model_unavailable")
+    info = source.stat()
+    version = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, MODEL_CACHE_VERSION)
+    key = hashlib.sha256((str(source) + "\0" + repr(version)).encode()).hexdigest()
+    return MODEL_THUMBNAIL_DIR / (key + ".png")
+
+
+def trim_model_thumbnails():
+    global _model_last_trim
+    if not _model_trim_lock.acquire(blocking=False):
+        return
+    try:
+        if time.monotonic() - _model_last_trim < 30:
+            return
+        _model_last_trim = time.monotonic()
+        entries = []
+        for path in MODEL_THUMBNAIL_DIR.iterdir():
+            if path.suffix.lower() != ".png":
+                continue
+            try:
+                info = path.stat()
+                entries.append((info.st_mtime, info.st_size, path))
+            except OSError:
+                continue
+        total = sum(size for _stamp, size, _path in entries)
+        for _stamp, size, path in sorted(entries):
+            if total <= 512 * 1024 * 1024:
+                break
+            try:
+                path.unlink()
+                total -= size
+            except OSError:
+                continue
+    except OSError:
+        return
+    finally:
+        _model_trim_lock.release()
 
 
 class RequestError(Exception):
@@ -411,6 +466,13 @@ def browse_assets(root, relative, query, format_filter, sort, page, folder_page,
                 focused = {"id": row["id"], "page": page}
                 break
     start, folder_start = (page - 1) * PAGE_SIZE, (folder_page - 1) * PAGE_SIZE
+    for row in files[start:start + PAGE_SIZE]:
+        if "." + row["extension"].lower() in MODEL_EXTENSIONS:
+            try:
+                info = library_path(root, row["path"]).stat()
+                row["modelVersion"] = f"{info.st_size}-{info.st_mtime_ns}-{info.st_ctime_ns}"
+            except (OSError, RequestError):
+                pass
     return {
         "items": files[start:start + PAGE_SIZE], "total": len(files), "pageSize": PAGE_SIZE,
         "folders": folders[folder_start:folder_start + PAGE_SIZE], "folderTotal": len(folders),
@@ -1238,7 +1300,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json_reply(200, {
                 "canManage": can_manage(user, settings), "canManageAdmins": user["owner"] and user["can_edit"],
                 "canView": permitted, "accent": settings["accent"],
-                "account": {"name": user["name"], "email": user["email"]},
+                "build": BUILD_ID,
+                "account": {"name": user["name"], "email": user["email"], "avatar": user.get("avatar", ""), "build": BUILD_ID},
                 "branding": settings["branding"] if permitted else None,
                 "homeSlogans": settings["homeSlogans"] if permitted else [],
                 "homeRecommendations": settings["homeRecommendations"] if permitted else None,
@@ -1290,7 +1353,7 @@ class Handler(BaseHTTPRequestHandler):
                 mime, content = media
                 self.reply(200, content, mime, "private, max-age=3600")
             return
-        if path not in {"/api/assets", "/api/browse", "/api/folders", "/api/search", "/api/preview", "/api/model",
+        if path not in {"/api/assets", "/api/browse", "/api/folders", "/api/search", "/api/preview", "/api/model", "/api/model-thumbnail", "/api/model-resource",
                         "/api/media", "/api/text-preview", "/api/sequence", "/api/folder-cover", "/api/light-preview",
                         "/api/postscript-preview-source"}:
             raise RequestError(404, "not_found")
@@ -1321,6 +1384,15 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         root = library_root(active["directory"], active["share"])
+        if path == "/api/model-resource":
+            # Resolve both paths through the selected, authorized library, including for search and collections.
+            model = library_path(root, params.get("model", ""))
+            resource = library_path(root, params.get("path", ""))
+            mime = MODEL_RESOURCES.get(resource.suffix.lower())
+            if not mime or model.suffix.lower() not in MODEL_EXTENSIONS or not model.is_file() or not resource.is_file():
+                raise RequestError(404, "model_resource_unavailable")
+            self.send_media_file(resource, mime, wait=5)
+            return
         if path == "/api/folders":
             self.json_reply(200, list_folders(root, params.get("folder", ""), params.get("focus", ""), page_number(params)))
             return
@@ -1339,14 +1411,20 @@ class Handler(BaseHTTPRequestHandler):
                 params.get("groupSequences") == "1", params.get("focus"),
             ))
             return
-        if path in {"/api/preview", "/api/model", "/api/media", "/api/text-preview", "/api/sequence", "/api/postscript-preview-source"}:
+        if path in {"/api/preview", "/api/model", "/api/model-thumbnail", "/api/media", "/api/text-preview", "/api/sequence", "/api/postscript-preview-source"}:
             relative = params.get("path", "")
             if path == "/api/model":
                 model_path = library_path(root, relative)
                 media_type = MODEL_TYPES.get(model_path.suffix.lower())
                 if not model_path.is_file() or not media_type:
                     raise RequestError(404, "model_unavailable")
-                self.send_media_file(model_path, media_type)
+                self.send_media_file(model_path, media_type, wait=5)
+            elif path == "/api/model-thumbnail":
+                thumbnail = model_thumbnail_path(root, relative)
+                if not thumbnail.is_file():
+                    self.reply(204, b"", "image/png")
+                    return
+                self.send_media_file(thumbnail, "image/png", wait=3)
             elif path == "/api/preview":
                 size = params.get("size", "thumb")
                 if size == "feature":
@@ -1412,8 +1490,8 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(415, "media_unavailable")
         self.send_media_file(path, media_type, is_gif=is_gif)
 
-    def send_media_file(self, path, media_type, *, is_gif=False):
-        if not MEDIA_READS.acquire(blocking=False):
+    def send_media_file(self, path, media_type, *, is_gif=False, cache="no-store", wait=0):
+        if not MEDIA_READS.acquire(timeout=wait):
             raise RequestError(503, "preview_busy")
 
         try:
@@ -1421,7 +1499,7 @@ class Handler(BaseHTTPRequestHandler):
                 length = os.fstat(source.fileno()).st_size
                 if is_gif and not is_previewable_gif(source, length):
                     raise RequestError(422, "preview_unavailable")
-                self.send_media(source, length, media_type)
+                self.send_media(source, length, media_type, cache=cache)
         finally:
             MEDIA_READS.release()
 
@@ -1487,6 +1565,77 @@ class Handler(BaseHTTPRequestHandler):
 
         result = change_collections(user["email"], data.get("operationId"), apply)
         self.json_reply(200, {**result, "canEdit": True})
+
+    def save_model_thumbnail(self, request):
+        user = self.require_user()
+        if not user["can_edit"]:
+            raise RequestError(403, "access_denied")
+        navigation, permitted = visible_navigation(user, load_settings(), DIRECTORY_IDS)
+        if not permitted:
+            raise RequestError(403, "access_denied")
+        params = parse_qs(request.query, keep_blank_values=True, max_num_fields=4)
+        if params.get("cacheVersion") != [str(MODEL_CACHE_VERSION)]:
+            raise RequestError(409, "stale_thumbnail_version")
+        try:
+            identifier = params["libraryId"][0]
+            library_key = params["library"][0]
+            relative = params["path"][0]
+        except (KeyError, IndexError) as error:
+            raise RequestError(400, "invalid_model_thumbnail") from error
+        library = next((item for item in navigation if item["id"] == identifier), None)
+        if library is None or library["type"] != "library" or describe_library(library)["key"] != library_key:
+            raise RequestError(409, "library_changed")
+        root = library_root(library["directory"], library["share"])
+        target = model_thumbnail_path(root, relative)
+        if self.headers.get_content_type() != "image/png":
+            raise RequestError(415, "invalid_model_thumbnail")
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError as error:
+            raise RequestError(400, "invalid_model_thumbnail") from error
+        if not 0 < length <= MODEL_THUMBNAIL_MAX_BYTES:
+            raise RequestError(413, "invalid_model_thumbnail")
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise RequestError(400, "invalid_model_thumbnail")
+        try:
+            with Image.open(BytesIO(raw)) as image:
+                if image.format != "PNG" or not 0 < image.width <= 2048 or not 0 < image.height <= 2048:
+                    raise ValueError("invalid model thumbnail")
+                image.load()
+                if not image.getbbox():
+                    raise ValueError("empty snapshot")
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError,
+                Image.DecompressionBombWarning) as error:
+            raise RequestError(422, "invalid_model_thumbnail") from error
+        MODEL_THUMBNAIL_DIR.mkdir(parents=True, exist_ok=True)
+        # Multiple clients can render the same cache miss. Avoid replacing a file
+        # another client has just published or is still reading on Windows.
+        with _model_write_lock:
+            try:
+                identical = target.is_file() and target.read_bytes() == raw
+                if not identical:
+                    temporary = None
+                    try:
+                        with tempfile.NamedTemporaryFile(dir=MODEL_THUMBNAIL_DIR, suffix=".part", delete=False) as output:
+                            temporary = Path(output.name)
+                            output.write(raw)
+                        for attempt in range(4):
+                            try:
+                                os.replace(temporary, target)
+                                temporary = None
+                                break
+                            except PermissionError:
+                                if attempt == 3:
+                                    raise
+                                time.sleep(.025 * (attempt + 1))
+                    finally:
+                        if temporary is not None:
+                            temporary.unlink(missing_ok=True)
+            except OSError as error:
+                raise RequestError(503, "thumbnail_write_unavailable") from error
+        trim_model_thumbnails()
+        self.json_reply(200, {"ok": True})
 
     def read_download_form(self, invalid_code):
         try:
@@ -1708,8 +1857,16 @@ class Handler(BaseHTTPRequestHandler):
         self.json_reply(200, saved)
 
     def read_static(self, path):
+        if path == "/version.json":
+            self.json_reply(200, {"build": BUILD_ID})
+            return
         if path == "/":
             self.reply(200, (APP_ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
+            return
+        if path in {"/favicon.ico", "/favicon.png"}:
+            asset = APP_ROOT / path.lstrip("/")
+            content_type = "image/x-icon" if path.endswith(".ico") else "image/png"
+            self.reply(200, asset.read_bytes(), content_type, "no-cache")
             return
         if re.fullmatch(r"/assets/[a-zA-Z0-9][a-zA-Z0-9_.-]*", path):
             asset = APP_ROOT / path.lstrip("/")
@@ -1747,6 +1904,8 @@ class Handler(BaseHTTPRequestHandler):
             path = request_path(request.path)
             if path == "/api/collections":
                 self.save_collections()
+            elif path == "/api/model-thumbnail":
+                self.save_model_thumbnail(request)
             elif path in {"/api/asset-download", "/api/cart-download"}:
                 self.download_assets(cart=path == "/api/cart-download")
             elif path == "/api/settings/slogan-font-upload":

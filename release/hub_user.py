@@ -38,7 +38,11 @@ def current_user(headers):
         if not test:
             return None
         email = test.lower()
+    avatar = _get(headers, "X-Hub-Avatar").strip()
+    if not avatar.startswith("https://"):
+        avatar = ""
     return {"email": email, "name": unquote(_get(headers, "X-Hub-Name")) or email.split("@")[0],
+            "avatar": avatar,
             "role": _get(headers, "X-Hub-Role") or "visitor", "owner": _get(headers, "X-Hub-Owner") == "1",
             "can_edit": _get(headers, "X-Hub-Access") != "view"}   # False = 管理员把他设成了“只读”
 

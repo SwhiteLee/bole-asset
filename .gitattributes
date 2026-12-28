@@ -1,0 +1,12 @@
+# Preserve exact build inputs and release bytes across operating systems.
+# The build ID and publisher verification both depend on file SHA-256 hashes.
+/.gitignore -text
+/AGENTS.md -text
+/index.html -text
+/package*.json -text
+/vite.config.js -text
+/public/** -text
+/src/** -text
+/tools/** -text
+/release/** -text
+/build-manifest.json -text

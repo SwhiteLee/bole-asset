@@ -677,6 +677,10 @@ function App() {
     requestJson('session', { params, signal: controller.signal })
       .then((session) => {
         if (controller.signal.aborted) return;
+        if (import.meta.env.VITE_BA_BUILD && session.build !== import.meta.env.VITE_BA_BUILD) {
+          setLoaded({ key, error: '前后端版本不一致，请刷新页面后重试。' });
+          return;
+        }
         setLoaded({ key, session });
       })
       .catch((error) => {

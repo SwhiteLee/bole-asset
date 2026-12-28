@@ -18,6 +18,7 @@ function AccountMenu({ account, canManage, onOpenFavorites, onOpenCart }) {
     <div className="account-identity">
       {name && <strong>{name}</strong>}
       {account.email && <span>{account.email}</span>}
+      {account.build && <span className="account-build">版本 {account.build}</span>}
     </div>
   );
   const modeItems = [
@@ -52,7 +53,7 @@ function AccountMenu({ account, canManage, onOpenFavorites, onOpenCart }) {
     }}>
       <Button className="account-menu-button" type="text" shape="circle"
         aria-label="账户菜单" aria-haspopup="menu" title={name || '账户菜单'}
-        icon={<Avatar className="account-avatar" icon={initials ? undefined : <UserOutlined />}>
+        icon={<Avatar className="account-avatar" src={account.avatar || undefined} icon={initials ? undefined : <UserOutlined />}>
           {initials}
         </Avatar>} />
     </Dropdown>

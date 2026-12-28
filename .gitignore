@@ -1,11 +1,11 @@
 .env
 node_modules/
 release/index.html
+release/version.json
 release/assets/
-
+.lab/
 __pycache__/
-*.py[cod]
-data/
-release/index.html
-release/assets/
-
+release/data/
+*.zip
+*.log
+*.env.*

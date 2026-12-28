@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BgColorsOutlined, CodeOutlined, DatabaseOutlined, EditOutlined, FileExcelOutlined, FileGifOutlined,
   FileImageOutlined, FileMarkdownOutlined, FileOutlined, FilePdfOutlined, FilePptOutlined,
@@ -9,7 +9,7 @@ import { Skeleton } from 'antd';
 import { apiUrl } from './api';
 import AudioWave from './AudioWave';
 import { assetParams } from './MediaPlayback';
-import ModelViewer from './ModelViewer';
+import ModelThumbnail from './ModelThumbnail';
 import { isModelAsset } from './modelPreview';
 import { usePostscriptPreview } from './vectorPreview';
 
@@ -34,6 +34,7 @@ export default function AssetThumbnail({ asset, library, tile = false }) {
   const [failed, setFailed] = useState(false);
   const [ratio, setRatio] = useState(null);
   const [fallbackFailed, setFallbackFailed] = useState(false);
+  const retryTimer = useRef(null);
   const [retryCount, setRetryCount] = useState(0);
   const fallback = usePostscriptPreview(asset, library, tile ? 240 : 500, failed);
 
@@ -42,12 +43,11 @@ export default function AssetThumbnail({ asset, library, tile = false }) {
     setFallbackFailed(false);
     setRetryCount(0);
     setRatio(null);
+    return () => clearTimeout(retryTimer.current);
   }, [asset.id, library?.id, tile]);
 
   if (isModelAsset(asset)) {
-    return <span className="model-thumbnail">
-      <ModelViewer asset={asset} library={library} compact autoRotate={false} />
-    </span>;
+    return <ModelThumbnail asset={asset} library={library} />;
   }
 
   if (asset.kind === 'audio') {
@@ -67,6 +67,7 @@ export default function AssetThumbnail({ asset, library, tile = false }) {
         alt={tile ? '' : asset.name}
         loading="lazy"
         onLoad={({ currentTarget }) => {
+          clearTimeout(retryTimer.current);
           const aspect = currentTarget.naturalWidth / currentTarget.naturalHeight;
           setRatio(Math.min(1.8, Math.max(.72, aspect)));
         }}
@@ -74,8 +75,10 @@ export default function AssetThumbnail({ asset, library, tile = false }) {
           setRatio(null);
           if (fallback.source) {
             setFallbackFailed(true);
-          } else if (retryCount < 3) {
-            window.setTimeout(() => setRetryCount((count) => count + 1), 700 * (retryCount + 1));
+          } else if (retryCount < (asset.kind === 'video' ? 8 : 3)) {
+            const delay = asset.kind === 'video' ? 900 * (retryCount + 1) : 700 * (retryCount + 1);
+            clearTimeout(retryTimer.current);
+            retryTimer.current = window.setTimeout(() => setRetryCount((count) => count + 1), delay);
           } else {
             setFailed(true);
           }

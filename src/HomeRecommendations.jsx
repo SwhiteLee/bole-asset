@@ -30,12 +30,22 @@ function fillRecommendations(previous, incoming, otherSection, failed, limit) {
 }
 
 function Recommendation({ asset, featured = false, priority = false, onMissing }) {
+  const [retry, setRetry] = useState(0);
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const onError = () => {
+    if (retry < 4) {
+      timer.current = setTimeout(() => setRetry((value) => value + 1), 900 * (retry + 1));
+    } else {
+      onMissing(asset);
+    }
+  };
   return <a className={featured ? 'home-feature' : 'home-tile'}
     href={libraryAssetHref(asset.library.id, asset.path)} title={asset.name}>
     <img className={featured ? 'home-feature-image' : 'home-tile-image'}
       data-preserve-alpha={!featured && asset.preserveAlpha ? true : undefined}
-      src={apiUrl('preview', assetParams(asset, asset.library, { size: featured ? 'feature' : 'thumb' }))}
-      loading={priority ? 'eager' : 'lazy'} alt="" onError={() => onMissing(asset)} />
+      src={apiUrl('preview', assetParams(asset, asset.library, { size: featured ? 'feature' : 'thumb', retry }))}
+      loading={priority ? 'eager' : 'lazy'} alt="" onError={onError} />
     <span className={featured ? 'home-feature-caption' : 'home-tile-caption'}>
       <span className="home-asset-library">{asset.library.name}</span>
       <strong className="home-asset-name">{asset.name}</strong>

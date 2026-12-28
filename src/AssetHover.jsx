@@ -14,12 +14,12 @@ export function hoverKind(asset) {
 
 function HoverMedia({ mimeKind, source, onError }) {
   const [playing, setPlaying] = useState(false);
-  const { element, onPlay } = useMediaPlayback(source);
+  const { element, onPlay, blocked } = useMediaPlayback(source);
   const audio = mimeKind === 'audio';
   const Player = audio ? 'audio' : 'video';
 
   return (
-    <Player
+    <><Player
       ref={element}
       className={audio ? 'hover-audio' : 'hover-picture'}
       data-playing={playing}
@@ -31,7 +31,7 @@ function HoverMedia({ mimeKind, source, onError }) {
       onPause={() => setPlaying(false)}
       onWaiting={() => setPlaying(false)}
       onError={() => { setPlaying(false); onError(); }}
-    />
+    />{blocked && <span className="hover-generating">点击预览后播放</span>}</>
   );
 }
 
@@ -64,7 +64,7 @@ export default function AssetHover({ asset, library, kind }) {
   const source = fallback || light?.status === 'unavailable' ? original : light?.source;
   return (
     <span className="asset-hover" aria-hidden="true">
-      {kind === 'model' ? <ModelViewer asset={asset} library={library} compact autoRotate /> :
+      {kind === 'model' ? <ModelViewer asset={asset} library={library} compact autoRotate loadingText="读取中" /> :
         kind === 'sequence' ? <HoverSequence asset={asset} library={library} /> :
         kind === 'gif' ? <HoverGif source={original} /> :
           source ? <HoverMedia key={source} mimeKind={kind} source={source} onError={() => setFallback(true)} /> :

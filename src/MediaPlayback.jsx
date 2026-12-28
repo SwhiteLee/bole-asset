@@ -10,7 +10,13 @@ export function mightBeSequence(asset, includeUnmerged = false) {
 
 export function assetParams(asset, library, options = {}) {
   const source = asset.library ?? library;
-  return { path: asset.path, library: source.key, libraryId: source.id, ...options };
+  const rawPath = typeof asset.path === 'string' ? asset.path : '';
+  // Collection entries created by older builds could retain Windows separators
+  // or a leading separator. Keep every API request in the same relative format
+  // as the browse endpoint returns.
+  const path = rawPath.replaceAll('\\', '/').replace(/^\/+/, '')
+    .split('/').filter((part) => part && part !== '.').join('/');
+  return { path, library: source?.key ?? '', libraryId: source?.id ?? '', ...options };
 }
 
 export function useMediaPlayback(source) {
@@ -21,6 +27,7 @@ export function useMediaPlayback(source) {
     const node = element.current;
     if (!source || !node) return undefined;
     let mounted = true;
+    setBlocked(false);
     node.src = source;
     node.play().catch((error) => {
       if (mounted && error.name === 'NotAllowedError') setBlocked(true);

@@ -7,7 +7,12 @@ from pathlib import Path
 
 
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".srt", ".vtt", ".ass", ".log"}
-VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm"}
+# Send the authorized source with its actual MIME type. Let the browser try
+# native playback before the viewer falls back to the short FFmpeg transcode.
+VIDEO_TYPES = {
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
+    ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
+}
 AUDIO_TYPES = {
     ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".oga": "audio/ogg",
     ".opus": "audio/ogg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac",
